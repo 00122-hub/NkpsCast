@@ -3,15 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>跨裝置畫板（免 Firebase 版）</title>
+  <title>跨裝置無線畫板（顏色＋圖片版）</title>
   <style>
     body { font-family: "Microsoft JhengHei", sans-serif; background: #f1f5f9; margin: 0; padding: 20px; color: #0f172a; }
-    .card { background: #fff; max-width: 900px; margin: 0 auto; padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.08); }
+    .card { background: #fff; max-width: 920px; margin: 0 auto; padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.08); }
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
-    input { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; flex: 1; min-width: 200px; }
-    button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; }
+    input[type="text"] { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; flex: 1; min-width: 200px; }
+    button { padding: 10px 14px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; }
     .btn-blue { background: #2563eb; color: #fff; }
     .btn-gray { background: #e2e8f0; color: #1e293b; }
+    .color-btn { border: 2px solid transparent; padding: 8px 12px; }
+    .color-btn.active { border-color: #0f172a; box-shadow: 0 0 0 2px #93c5fd; }
     .code { font-size: 28px; font-weight: bold; letter-spacing: 5px; color: #2563eb; }
     canvas { width: 100%; aspect-ratio: 16 / 9; border: 2px solid #cbd5e1; border-radius: 12px; background: #fff; display: block; touch-action: none; }
     .hint { color: #64748b; font-size: 13px; line-height: 1.6; }
@@ -20,11 +22,11 @@
 </head>
 <body>
   <div class="card">
-    <h1 style="margin:0 0 6px;">跨裝置無線畫板（免 Firebase / 免 GCP）</h1>
-    <div class="hint">不需要 Google Cloud Platform。填入 WebSocket 網址後，兩端輸入同一個 6 位數房間碼即可同步畫筆。</div>
+    <h1 style="margin:0 0 6px;">跨裝置無線畫板（筆刷顏色＋圖片投影）</h1>
+    <div class="hint">連線 WebSocket 並加入同一個 6 位數房間碼後，可切換筆刷顏色或挑選圖片傳到另一端。</div>
 
     <div class="row">
-      <input id="wsInput" type="text" placeholder="輸入 WebSocket 網址，例如 wss://你的伺服器網址" />
+      <input id="wsInput" type="text" placeholder="輸入 WebSocket 網址，例如 wss://nkpscast-relay.onrender.com" />
       <button class="btn-gray" onclick="connectWs()">連線伺服器</button>
     </div>
 
@@ -39,6 +41,19 @@
       <button class="btn-gray" onclick="clearAll()">清空白板</button>
     </div>
 
+    <div class="row">
+      <span>筆刷顏色：</span>
+      <button class="btn-gray color-btn active" data-color="#0f172a" onclick="setColor('#0f172a', this)">⚫ 黑</button>
+      <button class="btn-gray color-btn" data-color="#dc2626" onclick="setColor('#dc2626', this)">🔴 紅</button>
+      <button class="btn-gray color-btn" data-color="#2563eb" onclick="setColor('#2563eb', this)">🔵 藍</button>
+      <button class="btn-gray color-btn" data-color="#16a34a" onclick="setColor('#16a34a', this)">🟢 綠</button>
+
+      <label class="btn-gray" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+        🖼️ 選擇圖片投影
+        <input id="imgPicker" type="file" accept="image/*" style="display:none;" onchange="handleImagePick(event)" />
+      </label>
+    </div>
+
     <div id="statusBox" class="status">尚未連線 WebSocket 伺服器</div>
 
     <canvas id="board" width="1280" height="720"></canvas>
@@ -47,10 +62,17 @@
   <script>
     let ws = null;
     let activeRoom = "";
+    let currentColor = "#0f172a";
     const myId = "peer_" + Math.random().toString(36).slice(2, 8);
 
     function setStatus(msg) {
       document.getElementById("statusBox").textContent = msg;
+    }
+
+    function setColor(color, btnEl) {
+      currentColor = color;
+      document.querySelectorAll(".color-btn").forEach((b) => b.classList.remove("active"));
+      if (btnEl) btnEl.classList.add("active");
     }
 
     function connectWs() {
@@ -78,9 +100,11 @@
           if (!d || d.sender === myId) return;
           if (activeRoom && d.roomCode !== activeRoom) return;
           if (d.type === "draw") {
-            drawLine(d.x1, d.y1, d.x2, d.y2);
+            drawLine(d.x1, d.y1, d.x2, d.y2, d.color || "#0f172a");
           } else if (d.type === "clear") {
             clearCanvas();
+          } else if (d.type === "image" && d.dataUrl) {
+            drawDataUrlOnCanvas(d.dataUrl);
           }
         } catch (_) {}
       };
@@ -116,9 +140,9 @@
       clearCanvas();
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "SUBSCRIBE", roomCode: code, sender: myId }));
-        setStatus("已加入房間 " + code + "，可以在畫板上畫畫了！");
+        setStatus("已加入房間 " + code + "，可以畫畫或選擇圖片投影了！");
       } else {
-        setStatus("已記下房間碼 " + code + "，但尚未連線 WebSocket 伺服器（目前僅本機畫布可畫）。");
+        setStatus("已記下房間碼 " + code + "，但尚未連線 WebSocket 伺服器。");
       }
     }
 
@@ -145,13 +169,14 @@
       if (!drawing || !prev) return;
       if (e.touches) e.preventDefault();
       const now = getPos(e);
-      drawLine(prev.x, prev.y, now.x, now.y);
+      drawLine(prev.x, prev.y, now.x, now.y, currentColor);
 
       if (activeRoom && ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({
           type: "draw",
           roomCode: activeRoom,
           sender: myId,
+          color: currentColor,
           x1: prev.x, y1: prev.y,
           x2: now.x, y2: now.y
         }));
@@ -171,8 +196,8 @@
     canvas.addEventListener("touchmove", moveDraw, { passive: false });
     window.addEventListener("touchend", endDraw);
 
-    function drawLine(x1, y1, x2, y2) {
-      ctx.strokeStyle = "#0f172a";
+    function drawLine(x1, y1, x2, y2, color) {
+      ctx.strokeStyle = color;
       ctx.lineWidth = 5;
       ctx.lineCap = "round";
       ctx.beginPath();
@@ -190,6 +215,57 @@
       if (activeRoom && ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "clear", roomCode: activeRoom, sender: myId }));
       }
+    }
+
+    // 壓縮並傳送圖片（避免大圖塞爆 WebSocket 訊息）
+    function handleImagePick(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const tempCanvas = document.createElement("canvas");
+          const maxW = 960;
+          const scale = Math.min(1, maxW / img.width);
+          tempCanvas.width = Math.max(1, Math.round(img.width * scale));
+          tempCanvas.height = Math.max(1, Math.round(img.height * scale));
+          const tCtx = tempCanvas.getContext("2d");
+          tCtx.drawImage(img, 0, 0, tempCanvas.width, tempCanvas.height);
+          const smallDataUrl = tempCanvas.toDataURL("image/jpeg", 0.72);
+
+          drawDataUrlOnCanvas(smallDataUrl);
+          if (activeRoom && ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: "image",
+              roomCode: activeRoom,
+              sender: myId,
+              dataUrl: smallDataUrl
+            }));
+            setStatus("已將圖片投影至房間 " + activeRoom + "！");
+          } else {
+            setStatus("圖片已顯示在本機畫布；若要傳給另一端，請先連線伺服器並加入房間。");
+          }
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+      ev.target.value = "";
+    }
+
+    function drawDataUrlOnCanvas(dataUrl) {
+      const img = new Image();
+      img.onload = () => {
+        clearCanvas();
+        const ratio = Math.min(canvas.width / img.width, canvas.height / img.height);
+        const drawW = img.width * ratio;
+        const drawH = img.height * ratio;
+        const offsetX = (canvas.width - drawW) / 2;
+        const offsetY = (canvas.height - drawH) / 2;
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+      };
+      img.src = dataUrl;
     }
   </script>
 </body>
