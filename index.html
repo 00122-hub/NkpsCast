@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>跨裝置畫板（免 Firebase 版）</title>
+  <style>
+    body { font-family: "Microsoft JhengHei", sans-serif; background: #f1f5f9; margin: 0; padding: 20px; color: #0f172a; }
+    .card { background: #fff; max-width: 900px; margin: 0 auto; padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.08); }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+    input { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; flex: 1; min-width: 200px; }
+    button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; }
+    .btn-blue { background: #2563eb; color: #fff; }
+    .btn-gray { background: #e2e8f0; color: #1e293b; }
+    .code { font-size: 28px; font-weight: bold; letter-spacing: 5px; color: #2563eb; }
+    canvas { width: 100%; aspect-ratio: 16 / 9; border: 2px solid #cbd5e1; border-radius: 12px; background: #fff; display: block; touch-action: none; }
+    .hint { color: #64748b; font-size: 13px; line-height: 1.6; }
+    .status { margin: 8px 0 12px; padding: 8px 12px; border-radius: 8px; background: #eff6ff; color: #1e40af; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 style="margin:0 0 6px;">跨裝置無線畫板（免 Firebase / 免 GCP）</h1>
+    <div class="hint">不需要 Google Cloud Platform。填入 WebSocket 網址後，兩端輸入同一個 6 位數房間碼即可同步畫筆。</div>
+
+    <div class="row">
+      <input id="wsInput" type="text" placeholder="輸入 WebSocket 網址，例如 wss://你的伺服器網址" />
+      <button class="btn-gray" onclick="connectWs()">連線伺服器</button>
+    </div>
+
+    <div class="row">
+      <button class="btn-blue" onclick="createRoom()">我是大螢幕：產生房間碼</button>
+      <span>房間碼：<strong id="hostCode" class="code">------</strong></span>
+    </div>
+
+    <div class="row">
+      <input id="joinCode" type="text" maxlength="6" placeholder="輸入 6 位數房間碼" />
+      <button class="btn-blue" onclick="joinRoom()">我是手機/iPad：加入房間</button>
+      <button class="btn-gray" onclick="clearAll()">清空白板</button>
+    </div>
+
+    <div id="statusBox" class="status">尚未連線 WebSocket 伺服器</div>
+
+    <canvas id="board" width="1280" height="720"></canvas>
+  </div>
+
+  <script>
+    let ws = null;
+    let activeRoom = "";
+    const myId = "peer_" + Math.random().toString(36).slice(2, 8);
+
+    function setStatus(msg) {
+      document.getElementById("statusBox").textContent = msg;
+    }
+
+    function connectWs() {
+      const url = document.getElementById("wsInput").value.trim();
+      if (!url.startsWith("wss://") && !url.startsWith("ws://")) {
+        setStatus("請輸入以 wss:// 或 ws:// 開頭的 WebSocket 網址。");
+        return;
+      }
+      if (ws) {
+        try { ws.close(); } catch (_) {}
+      }
+      ws = new WebSocket(url);
+      setStatus("正在連線到伺服器...");
+
+      ws.onopen = () => {
+        setStatus("已連線 WebSocket 伺服器！請產生或輸入房間碼。");
+        if (activeRoom) {
+          ws.send(JSON.stringify({ type: "SUBSCRIBE", roomCode: activeRoom, sender: myId }));
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          if (!d || d.sender === myId) return;
+          if (activeRoom && d.roomCode !== activeRoom) return;
+          if (d.type === "draw") {
+            drawLine(d.x1, d.y1, d.x2, d.y2);
+          } else if (d.type === "clear") {
+            clearCanvas();
+          }
+        } catch (_) {}
+      };
+
+      ws.onerror = () => {
+        setStatus("連線發生錯誤，請檢查 WebSocket 網址或網路狀態。");
+      };
+
+      ws.onclose = () => {
+        setStatus("已與伺服器中斷連線。");
+      };
+    }
+
+    function createRoom() {
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      activeRoom = code;
+      document.getElementById("hostCode").textContent = code;
+      document.getElementById("joinCode").value = code;
+      clearCanvas();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "SUBSCRIBE", roomCode: code, sender: myId }));
+      }
+      setStatus("已建立房間 " + code + "，請讓其他裝置輸入相同房間碼。");
+    }
+
+    function joinRoom() {
+      const code = document.getElementById("joinCode").value.trim();
+      if (code.length !== 6) {
+        setStatus("請輸入 6 位數房間碼。");
+        return;
+      }
+      activeRoom = code;
+      clearCanvas();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "SUBSCRIBE", roomCode: code, sender: myId }));
+        setStatus("已加入房間 " + code + "，可以在畫板上畫畫了！");
+      } else {
+        setStatus("已記下房間碼 " + code + "，但尚未連線 WebSocket 伺服器（目前僅本機畫布可畫）。");
+      }
+    }
+
+    const canvas = document.getElementById("board");
+    const ctx = canvas.getContext("2d");
+    let drawing = false;
+    let prev = null;
+
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const pt = e.touches ? e.touches[0] : e;
+      return {
+        x: ((pt.clientX - rect.left) / rect.width) * canvas.width,
+        y: ((pt.clientY - rect.top) / rect.height) * canvas.height
+      };
+    }
+
+    function startDraw(e) {
+      drawing = true;
+      prev = getPos(e);
+    }
+
+    function moveDraw(e) {
+      if (!drawing || !prev) return;
+      if (e.touches) e.preventDefault();
+      const now = getPos(e);
+      drawLine(prev.x, prev.y, now.x, now.y);
+
+      if (activeRoom && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "draw",
+          roomCode: activeRoom,
+          sender: myId,
+          x1: prev.x, y1: prev.y,
+          x2: now.x, y2: now.y
+        }));
+      }
+      prev = now;
+    }
+
+    function endDraw() {
+      drawing = false;
+      prev = null;
+    }
+
+    canvas.addEventListener("mousedown", startDraw);
+    canvas.addEventListener("mousemove", moveDraw);
+    window.addEventListener("mouseup", endDraw);
+    canvas.addEventListener("touchstart", startDraw, { passive: true });
+    canvas.addEventListener("touchmove", moveDraw, { passive: false });
+    window.addEventListener("touchend", endDraw);
+
+    function drawLine(x1, y1, x2, y2) {
+      ctx.strokeStyle = "#0f172a";
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    function clearCanvas() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function clearAll() {
+      clearCanvas();
+      if (activeRoom && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "clear", roomCode: activeRoom, sender: myId }));
+      }
+    }
+  </script>
+</body>
+</html>
